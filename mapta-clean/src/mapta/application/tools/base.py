@@ -265,7 +265,12 @@ class ToolRegistry:
             logger.warning("Tool %r failed: %s", call.name, exc, exc_info=True)
             return _error(call, type(exc).__name__, str(exc), arguments=arguments)
 
-        return ToolResult(call_id=call.call_id, output=_stringify(output))
+        text = _stringify(output)
+        # The full exchange, for -v runs: what a tool returned is otherwise only
+        # in the model's transcript, so a benchmark could not tell whether a
+        # flag was ever seen unless the agent copied it into its report.
+        logger.debug("tool %s(%s) -> %s", call.name, json.dumps(arguments, default=str), text)
+        return ToolResult(call_id=call.call_id, output=text)
 
 
 def _stringify(output: Any) -> str:

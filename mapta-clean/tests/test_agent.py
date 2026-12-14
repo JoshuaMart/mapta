@@ -3,7 +3,7 @@
 from conftest import FakeLLM, call, response
 from mapta.application import AgentLoop, AgentProfile
 from mapta.application.tools import ToolContext, ToolRegistry, tool
-from mapta.domain import ModelResponse
+from mapta.domain import LLMError, ModelResponse
 
 
 @tool
@@ -61,7 +61,52 @@ async def test_max_rounds_stops_the_loop(ctx):
     profile = AgentProfile(name="tester", system_prompt="", max_rounds=2)
     result = await loop_for(llm, profile).run("go", ctx)
     assert result == "[tester] Reached max rounds limit: 2"
-    assert len(llm.requests) == 2
+    # Two rounds, then the closing turn, which came back empty.
+    assert len(llm.requests) == 3
+
+
+async def test_an_agent_out_of_rounds_writes_a_closing_report(ctx):
+    """The work is not lost behind a one-line stop notice."""
+    llm = FakeLLM(
+        [
+            response(call("ping")),
+            response(call("ping")),
+            ModelResponse(text="Found FLAG{x} via /order/1", tool_calls=(), items=()),
+        ]
+    )
+    profile = AgentProfile(name="tester", system_prompt="", max_rounds=2)
+    result = await loop_for(llm, profile).run("go", ctx)
+
+    assert result.startswith("[tester] Reached max rounds limit: 2\n\n")
+    assert result.endswith("Found FLAG{x} via /order/1")
+    closing = llm.requests[-1]
+    assert closing["tools"] == []
+    assert closing["transcript"][-1]["role"] == "user"
+    assert "final report" in closing["transcript"][-1]["text"]
+
+
+async def test_the_closing_turn_is_billed(ctx):
+    llm = FakeLLM(
+        [
+            response(call("ping")),
+            ModelResponse(text="report", tool_calls=(), items=(), usage={"total_tokens": 5}),
+        ]
+    )
+    profile = AgentProfile(name="tester", system_prompt="", max_rounds=1)
+    await loop_for(llm, profile).run("go", ctx)
+    assert ctx.usage.summary().total_calls == 2
+
+
+async def test_a_failed_closing_turn_falls_back_to_the_stop_notice(ctx):
+    class FailingClose(FakeLLM):
+        async def respond(self, **kwargs):
+            if not kwargs["tools"]:
+                raise LLMError("gateway down")
+            return await super().respond(**kwargs)
+
+    llm = FailingClose([response(call("ping"))])
+    profile = AgentProfile(name="tester", system_prompt="", max_rounds=1)
+    assert await loop_for(llm, profile).run("go", ctx) == "[tester] Reached max rounds limit: 1"
 
 
 async def test_denied_tools_are_not_advertised(ctx):

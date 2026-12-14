@@ -95,8 +95,11 @@ class ChatCompletionsClient:
         request: dict[str, Any] = {
             "model": self.settings.model,
             "messages": list(transcript),
-            "tools": [self._tool_definition(spec) for spec in tools],
         }
+        # An empty list is refused by OpenAI ("[] is too short"): a turn meant
+        # to have no tools, such as a closing report, simply omits the field.
+        if tools:
+            request["tools"] = [self._tool_definition(spec) for spec in tools]
         if self.settings.max_tokens is not None:
             request["max_tokens"] = self.settings.max_tokens
         # Provider extensions the SDK does not model as named arguments travel in

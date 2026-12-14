@@ -57,7 +57,19 @@ async def test_the_loop_stops_when_the_scan_budget_is_spent(ctx):
     result = await loop.run("go", ctx)
 
     assert "round budget of 3 is exhausted" in result
-    assert len(llm.requests) == 3
+    # Three budgeted rounds, then one closing turn without tools.
+    assert len(llm.requests) == 4
+    assert all(request["tools"] for request in llm.requests[:3])
+    assert llm.requests[3]["tools"] == []
+
+
+async def test_an_agent_with_no_round_run_gets_no_closing_turn(ctx):
+    """A nested agent started on a spent budget has nothing to report."""
+    ctx.budget = RoundBudget(total=1, used=1)
+    llm = FakeLLM()
+    loop = AgentLoop(llm=llm, registry=ToolRegistry.of([ping]), profile=PROFILE)
+    assert "is exhausted" in await loop.run("go", ctx)
+    assert llm.requests == []
 
 
 async def test_an_unlimited_budget_leaves_the_profile_cap_in_charge(ctx):
@@ -91,8 +103,11 @@ async def test_the_budget_covers_nested_agents_too():
     )
     await service.scan(Target("https://a.test"), "go")
 
-    # Five model calls in total, shared between the main and the nested agent.
-    assert len(llm.requests) == 5
+    # Five budgeted model calls, shared between the main and the nested agent,
+    # then one closing turn each: the overrun is bounded by the nesting depth.
+    assert len(llm.requests) == 7
+    assert all(request["tools"] for request in llm.requests[:5])
+    assert [request["tools"] for request in llm.requests[5:]] == [[], []]
 
 
 async def test_the_budget_is_per_scan_not_global():

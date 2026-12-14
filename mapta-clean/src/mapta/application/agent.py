@@ -9,6 +9,11 @@ fails to parse its own model's tool call hands it back as prose, and reading
 that as the closing answer ends the scan with the call never run. So a
 tool-call-shaped answer is challenged once and, if the dialect persists, is
 returned flagged as unfinished -- never silently as a closing report.
+
+Running out of rounds is not a reason to lose the work either. An agent cut off
+by the scan's budget or its own cap gets one last turn, with no tools, to write
+its report from what it already has: otherwise a flag a nested agent found and
+handed back vanishes behind a one-line "budget exhausted".
 """
 
 import asyncio
@@ -16,7 +21,15 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ..domain import JSONObject, LLMClient, ModelResponse, ToolResult, ToolSpec, TranscriptItem
+from ..domain import (
+    JSONObject,
+    LLMClient,
+    LLMError,
+    ModelResponse,
+    ToolResult,
+    ToolSpec,
+    TranscriptItem,
+)
 from .prompts import AgentProfile
 from .tools.base import ToolContext, ToolRegistry
 
@@ -45,6 +58,15 @@ _UNPARSED_TOOL_CALL_NUDGE = (
     "executed, so no command was issued and no report was sent. Issue those calls "
     "again now, as real tool calls. Do not describe them, do not wrap them in tags, "
     "and do not treat this as your closing answer: the tools are still there."
+)
+
+
+#: Said to an agent whose rounds ran out, for its one closing turn.
+_WRAP_UP_PROMPT = (
+    "{reason} No more tools can run. Write your final report now, from what the "
+    "conversation already holds: every confirmed finding with its evidence (exact "
+    "requests, responses and any secret or flag string, quoted verbatim), what was "
+    "attempted and not confirmed, and what was left untested. Do not request tools."
 )
 
 
@@ -103,10 +125,14 @@ class AgentLoop:
                     "[%s] scan round budget exhausted (%d rounds)",
                     self.profile.name, ctx.budget.total,
                 )
-                return (
+                stop = (
                     f"[{self.profile.name}] The scan's round budget of "
                     f"{ctx.budget.total} is exhausted; stopping here."
                 )
+                # A loop that never ran a tool has nothing to report.
+                if not rounds:
+                    return stop
+                return await self._wrap_up(ctx, transcript, request_metadata, stop)
 
             response = await self.llm.respond(
                 transcript=transcript, tools=tools, metadata=request_metadata
@@ -170,7 +196,38 @@ class AgentLoop:
                 logger.warning(
                     "[%s] reached max rounds limit: %d", self.profile.name, self.profile.max_rounds
                 )
-                return f"[{self.profile.name}] Reached max rounds limit: {self.profile.max_rounds}"
+                stop = f"[{self.profile.name}] Reached max rounds limit: {self.profile.max_rounds}"
+                return await self._wrap_up(ctx, transcript, request_metadata, stop)
+
+    async def _wrap_up(
+        self,
+        ctx: ToolContext,
+        transcript: list[TranscriptItem],
+        metadata: JSONObject,
+        stop: str,
+    ) -> str:
+        """One closing turn without tools, so the work done is not lost.
+
+        It is taken past the budget on purpose: one turn per agent cut off, so
+        the overrun is bounded by how deep the agents nest. The stop notice
+        heads the answer, so whoever reads it knows the work was cut short.
+        """
+        transcript.append(self.llm.user_message(_WRAP_UP_PROMPT.format(reason=stop)))
+        try:
+            response = await self.llm.respond(
+                transcript=transcript, tools=(), metadata=metadata
+            )
+        except LLMError:
+            # The rounds already ran; failing the scan over its epilogue would
+            # lose more than it saves.
+            logger.exception("[%s] closing report request failed", self.profile.name)
+            return stop
+        ctx.usage.record(self.profile.name, response.usage)
+        if not response.text.strip():
+            logger.warning("[%s] closing report came back empty", self.profile.name)
+            return stop
+        logger.info("[%s] wrote its closing report after running out of rounds", self.profile.name)
+        return f"{stop}\n\n{response.text}"
 
     async def _execute_calls(
         self, ctx: ToolContext, response: ModelResponse
