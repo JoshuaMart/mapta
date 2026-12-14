@@ -310,3 +310,54 @@ async def test_openai_compatible_sends_the_standard_effort_field_only(captured):
     assert body["reasoning_effort"] == "low"
     assert not {"reasoning", "usage", "provider", "thinking"} & body.keys()
     assert "strict" not in body["tools"][0]["function"]
+
+
+# --- reasoning echoed on every tool-call turn ------------------------------
+
+
+def _tool_turn(**message_extra) -> dict:
+    call = {
+        "id": "call-1",
+        "type": "function",
+        "function": {"name": "sandbox_run_command", "arguments": "{}"},
+    }
+    message = {"role": "assistant", "content": None, "tool_calls": [call]} | message_extra
+    choice = {"index": 0, "finish_reason": "tool_calls", "message": message}
+    return {"id": "gen-3", "choices": [choice]}
+
+
+async def test_a_null_reasoning_is_echoed_back_empty(captured):
+    """A turn the model did not think on comes back with `reasoning_content: null`,
+    which `exclude_none` dropped; DeepSeek refuses the echo without it."""
+    answer = await deepseek(_tool_turn(reasoning_content=None), captured).respond(
+        transcript=[], tools=[SPEC]
+    )
+    assert answer.items[0]["reasoning_content"] == ""
+
+
+async def test_a_deepseek_tool_turn_carries_reasoning_even_when_absent(captured):
+    answer = await deepseek(_tool_turn(), captured).respond(transcript=[], tools=[SPEC])
+    assert answer.items[0]["reasoning_content"] == ""
+
+
+async def test_a_deepseek_model_behind_openrouter_also_carries_it(captured):
+    client = client_for(_tool_turn(), captured, model="deepseek/deepseek-v4-pro")
+    answer = await client.respond(transcript=[], tools=[SPEC])
+    assert answer.items[0]["reasoning_content"] == ""
+
+
+async def test_real_reasoning_is_echoed_untouched(captured):
+    answer = await deepseek(_tool_turn(reasoning_content="look at q first"), captured).respond(
+        transcript=[], tools=[SPEC]
+    )
+    assert answer.items[0]["reasoning_content"] == "look at q first"
+
+
+async def test_other_models_get_no_reasoning_field_invented(captured):
+    answer = await client_for(_tool_turn(), captured).respond(transcript=[], tools=[SPEC])
+    assert "reasoning_content" not in answer.items[0]
+
+
+async def test_a_plain_answer_gets_no_reasoning_field(captured):
+    answer = await deepseek(completion(content="done"), captured).respond(transcript=[], tools=[])
+    assert "reasoning_content" not in answer.items[0]

@@ -27,6 +27,7 @@ __all__ = [
     "decode_tool_arguments",
     "describe_parameters",
     "looks_truncated",
+    "split_leaked_parameters",
 ]
 
 logger = logging.getLogger(__name__)
@@ -178,6 +179,68 @@ def _candidates(text: str) -> tuple[str, ...]:
 # --- validation against the tool's own schema ----------------------------
 
 
+# --- a parameter boundary the gateway missed ------------------------------
+
+#: ``<parameter=name>``, the marker of a textual tool-call dialect, found inside
+#: a JSON string value: the gateway built real JSON and lost one boundary.
+_LEAKED_PARAM_RE = re.compile(r"<parameter\s*=\s*([A-Za-z0-9_.\-]+)\s*>")
+
+
+def _trim_dialect_tail(text: str, name: str) -> str:
+    """Drop the dialect's closing tags from the end of a repaired value.
+
+    Only the tags this repair can have swallowed: the parameter's own name and
+    the dialect's envelope. Evidence legitimately ends in ``</script>`` or
+    ``</html>``, and trimming that would corrupt the proof a finding rests on.
+    """
+    return re.sub(
+        rf"(?:\s*</\s*(?:{re.escape(name)}|parameter|function|tool_call)\s*>)+\s*\Z",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+
+
+def split_leaked_parameters(
+    arguments: Mapping[str, Any], properties: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Recover parameters a gateway absorbed into the preceding string value::
+
+        {"description": "...server-side.</description>
+         \n<parameter=impact>data_access", "attacker_delivery": "..."}
+
+    `impact` would be reported missing while its value sits inside
+    `description`, and a call the model made correctly would be refused.
+
+    The signature is checked before anything moves: every name the value
+    carries has to be a parameter this tool declares, and a name already sent
+    properly is never overwritten. One undeclared name and the value is left
+    whole -- a report quoting a target's own markup must not be dismantled.
+    """
+    repaired: dict[str, Any] = dict(arguments)
+    for key, value in arguments.items():
+        if key not in properties or not isinstance(value, str):
+            continue
+        parts = _LEAKED_PARAM_RE.split(value)
+        if len(parts) < 3:
+            continue
+        head, rest = parts[0], parts[1:]
+        names = rest[::2]
+        if any(name not in properties or (name in arguments and name != key) for name in names):
+            continue
+        repaired[key] = _trim_dialect_tail(head, key)
+        for name, carried in zip(names, rest[1::2], strict=True):
+            repaired[name] = _trim_dialect_tail(carried, name)
+        logger.warning(
+            "recovered %d parameter(s) the gateway absorbed into `%s`: %s",
+            len(names), key, ", ".join(names),
+        )
+    return repaired
+
+
+# --- validation against the tool's own schema ----------------------------
+
+
 class _Mismatch(Exception):
     """One argument does not fit its declared schema."""
 
@@ -198,6 +261,7 @@ def coerce_tool_arguments(
     at once, so the model can fix the whole call in one retry.
     """
     properties: dict[str, Any] = parameters.get("properties", {}) or {}
+    arguments = split_leaked_parameters(arguments, properties)
     coerced: dict[str, Any] = {}
     problems: list[str] = []
 

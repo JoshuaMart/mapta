@@ -1,8 +1,11 @@
 """Settings are built from an explicit mapping, never from a live os.environ."""
 
+import logging
+import sys
+
 import pytest
 
-from mapta.config import LLMSettings, SandboxSettings, Settings, TelegramSettings
+from mapta.config import LLMSettings, SandboxSettings, Settings, TelegramSettings, load_dotenv
 from mapta.domain import ConfigurationError
 
 
@@ -191,3 +194,32 @@ def test_full_settings_assemble():
     settings = Settings.from_env({"OPENROUTER_API_KEY": "sk-or", "MAX_ROUNDS": "7"})
     assert settings.scan.max_rounds == 7
     assert settings.telegram.enabled is False
+
+
+def test_dotenv_is_found_from_the_working_directory(tmp_path, monkeypatch):
+    """Not from wherever the package happens to be installed."""
+    pytest.importorskip("dotenv")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / ".env").write_text("LLM_PROVIDER=deepseek\nLLM_API_KEY=sk-ds\n")
+    monkeypatch.chdir(tmp_path / "nested")  # a subdirectory still finds it
+    for name in ("LLM_PROVIDER", "LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL", "MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert load_dotenv() == str(tmp_path / ".env")
+    assert LLMSettings.from_env().provider == "deepseek"
+
+
+def test_no_dotenv_is_not_an_error(tmp_path, monkeypatch):
+    pytest.importorskip("dotenv")
+    monkeypatch.chdir(tmp_path)
+    assert load_dotenv() is None
+
+
+def test_an_unread_dotenv_says_so(tmp_path, monkeypatch, caplog):
+    """Without python-dotenv the file is ignored; silence made that look unset."""
+    (tmp_path / ".env").write_text("LLM_PROVIDER=openrouter\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "dotenv", None)
+    with caplog.at_level(logging.WARNING):
+        assert load_dotenv() is None
+    assert "python-dotenv is not installed" in caplog.text

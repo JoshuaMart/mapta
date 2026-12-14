@@ -85,3 +85,21 @@ async def test_nested_agents_are_graceful_when_absent(ctx, registry):
     call = ToolCall("3", "sandbox_agent", '{"instruction": "look around"}')
     payload = json.loads((await registry.execute(ctx, call)).output)
     assert payload["error"] == "tool_unavailable"
+
+
+async def test_tool_outputs_are_logged_at_debug(ctx, caplog):
+    """A -v run keeps every tool output, so a benchmark can find a flag in it."""
+    import logging
+
+    from conftest import call as tool_call
+    from mapta.application.tools import ToolRegistry, tool
+
+    @tool
+    async def echo(ctx, text: str) -> str:
+        """Echo the text."""
+        return f"got {text}"
+
+    registry = ToolRegistry.of([echo])
+    with caplog.at_level(logging.DEBUG, logger="mapta.application.tools.base"):
+        await registry.execute(ctx, tool_call("echo", text="FLAG{x}"))
+    assert 'tool echo({"text": "FLAG{x}"}) -> got FLAG{x}' in caplog.text
