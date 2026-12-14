@@ -109,7 +109,9 @@ class ChatCompletionsClient:
         except Exception as exc:
             raise LLMError(f"{self.settings.label} request failed: {exc}") from exc
 
-        return _normalise(completion, self.settings.label)
+        return _normalise(
+            completion, self.settings.label, echo_reasoning=_must_echo_reasoning(self.settings)
+        )
 
     def _tool_definition(self, spec: ToolSpec) -> JSONObject:
         """Chat Completions nests the tool under a ``function`` key."""
@@ -157,7 +159,19 @@ def _provider_params(settings: LLMSettings) -> dict[str, Any]:
     return params
 
 
-def _normalise(completion: Any, label: str = "The provider") -> ModelResponse:
+def _must_echo_reasoning(settings: LLMSettings) -> bool:
+    """Whether a tool-call turn must travel back with ``reasoning_content``.
+
+    DeepSeek's thinking mode answers 400 when it is missing, whether DeepSeek is
+    called directly or its model is reached through a gateway.
+    """
+    model = settings.model.rsplit("/", 1)[-1].casefold()
+    return settings.provider == "deepseek" or model.startswith("deepseek")
+
+
+def _normalise(
+    completion: Any, label: str = "The provider", *, echo_reasoning: bool = False
+) -> ModelResponse:
     """Convert a Chat Completions answer into the domain's :class:`ModelResponse`."""
     choices = getattr(completion, "choices", None) or []
     if not choices:
@@ -190,6 +204,15 @@ def _normalise(completion: Any, label: str = "The provider") -> ModelResponse:
     # are in play.
     item = message.model_dump(exclude_none=True)
     item.setdefault("role", "assistant")
+
+    named = "reasoning_content" in (getattr(message, "model_extra", None) or {})
+    if item.get("tool_calls") and "reasoning_content" not in item and (echo_reasoning or named):
+        # A turn on which the model did not think comes back with
+        # `reasoning_content: null`, which `exclude_none` drops, and DeepSeek
+        # refuses a tool-call turn echoed without the field. Empty is what the
+        # model produced; absent is what gets refused. Other models get nothing
+        # invented unless the provider itself named the field.
+        item["reasoning_content"] = ""
 
     return ModelResponse(
         text=getattr(message, "content", None) or "",

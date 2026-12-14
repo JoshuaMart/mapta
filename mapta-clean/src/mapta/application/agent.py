@@ -3,19 +3,65 @@
 One implementation serves the main agent and both nested agents; they differ
 only by their :class:`~mapta.application.prompts.AgentProfile` (system prompt,
 round budget, tool subset).
+
+An empty ``tool_calls`` is not proof that the model is finished. A gateway that
+fails to parse its own model's tool call hands it back as prose, and reading
+that as the closing answer ends the scan with the call never run. So a
+tool-call-shaped answer is challenged once and, if the dialect persists, is
+returned flagged as unfinished -- never silently as a closing report.
 """
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ..domain import JSONObject, LLMClient, ModelResponse, ToolResult, TranscriptItem
+from ..domain import JSONObject, LLMClient, ModelResponse, ToolResult, ToolSpec, TranscriptItem
 from .prompts import AgentProfile
 from .tools.base import ToolContext, ToolRegistry
 
 __all__ = ["AgentLoop", "AgentRunner"]
 
 logger = logging.getLogger(__name__)
+
+#: Envelopes left in the answer when a model serialised a tool call into its
+#: text instead of into ``tool_calls``. A marker alone is not enough to match:
+#: an advertised tool name has to appear beside it.
+_TOOL_CALL_MARKERS: tuple[str, ...] = (
+    "<tool_call>",
+    "</tool_call>",
+    "<function=",
+    "<function_call>",
+    "<tool_use>",
+    "[TOOL_CALLS]",
+    "<|python_tag|>",
+)
+
+#: Said to a model whose tool call arrived as prose. It names the tools, because
+#: the one thing the model must not conclude is that the work happened.
+_UNPARSED_TOOL_CALL_NUDGE = (
+    "Your last answer carried {names} as text ({marker}), not as a tool call. "
+    "Nothing in it ran: only what arrives in the request's tool-calls field is "
+    "executed, so no command was issued and no report was sent. Issue those calls "
+    "again now, as real tool calls. Do not describe them, do not wrap them in tags, "
+    "and do not treat this as your closing answer: the tools are still there."
+)
+
+
+def _unparsed_tool_call(text: str, tools: Sequence[ToolSpec]) -> tuple[str, tuple[str, ...]]:
+    """The marker and tool names in ``text``, when it holds a call nobody ran.
+
+    Both halves are required. A marker alone matches a report quoting a
+    target's own JavaScript; a tool name alone matches any closing report that
+    mentions one. Together they are a round the gateway did not parse.
+    """
+    if not text:
+        return "", ()
+    marker = next((found for found in _TOOL_CALL_MARKERS if found in text), "")
+    if not marker:
+        return "", ()
+    named = tuple(spec.name for spec in tools if spec.name in text)
+    return (marker, named) if named else ("", ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +94,9 @@ class AgentLoop:
         request_metadata = {"name": self.profile.name} | (metadata or {})
 
         rounds = 0
+        #: Challenged once only: a model stuck in its own dialect must not be
+        #: able to spend the whole budget being asked the same thing.
+        challenged = False
         while True:
             if not ctx.budget.claim():
                 logger.warning(
@@ -71,6 +120,39 @@ class AgentLoop:
                 )
 
             if not response.tool_calls:
+                marker, named = _unparsed_tool_call(response.text, tools)
+                if marker and not challenged:
+                    challenged = True
+                    logger.warning(
+                        "[%s] round %d serialised %s into its text (%s); asking "
+                        "for it again as a tool call",
+                        self.profile.name, rounds + 1, ", ".join(named), marker,
+                    )
+                    # The offending turn is deliberately not echoed back: putting
+                    # the format in the conversation as the model's own is how it
+                    # learns to produce it again.
+                    transcript.append(
+                        self.llm.user_message(
+                            _UNPARSED_TOOL_CALL_NUDGE.format(
+                                names=", ".join(f"`{name}`" for name in named),
+                                marker=marker,
+                            )
+                        )
+                    )
+                    continue
+                if marker:
+                    logger.error(
+                        "[%s] still serialising tool calls into its text after a "
+                        "reminder (%s, %s); stopping unfinished",
+                        self.profile.name, ", ".join(named), marker,
+                    )
+                    # The text still holds the work, so hand it back -- but never
+                    # as a closing answer that reads like a finished scan.
+                    return (
+                        f"[{self.profile.name}] Stopped unfinished: the model kept "
+                        f"writing tool calls ({', '.join(named)}) as text instead of "
+                        "issuing them, so none of them ran.\n\n" + response.text
+                    )
                 logger.debug("[%s] finished after %d round(s)", self.profile.name, rounds)
                 return response.text
 

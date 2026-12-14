@@ -187,8 +187,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(specs, indent=2))
         return EXIT_OK
 
-    load_dotenv()
+    dotenv_path = load_dotenv()
     configure_logging(args.log_file, verbose=args.verbose)
+    # "Not set" and "set in a file nobody read" are otherwise the same error.
+    logger.info("configuration: %s", dotenv_path or "environment only, no .env found")
 
     try:
         settings = apply_overrides(

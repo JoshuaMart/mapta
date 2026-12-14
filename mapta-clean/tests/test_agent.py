@@ -97,3 +97,79 @@ async def test_the_system_prompt_opens_the_transcript(ctx):
     transcript = llm.requests[0]["transcript"]
     assert transcript[0] == {"role": "developer", "text": "be brief"}
     assert transcript[1] == {"role": "user", "text": "scan me"}
+
+
+# --- a tool call the gateway did not parse --------------------------------
+
+#: What a model emits when its gateway fails to serialise the call into
+#: `tool_calls`: the call, as prose, in the dialect the model was trained on.
+AS_TEXT = "<tool_call><function=ping><parameter=x>1</parameter></function></tool_call>"
+
+
+async def test_a_tool_call_sent_as_text_is_not_a_closing_answer(ctx):
+    llm = FakeLLM(
+        [
+            ModelResponse(text=AS_TEXT, tool_calls=(), items=()),
+            response(call("ping")),
+            ModelResponse(text="done", tool_calls=(), items=()),
+        ]
+    )
+    assert await loop_for(llm, PROFILE).run("go", ctx) == "done"
+    assert len(llm.requests) == 3
+    nudge = llm.requests[1]["transcript"][-1]
+    assert nudge["role"] == "user"
+    assert "`ping`" in nudge["text"]
+    assert "<tool_call>" in nudge["text"]
+    # The offending turn itself is not echoed back as the model's own.
+    assert not any(AS_TEXT in str(item) for item in llm.requests[1]["transcript"][:-1])
+
+
+async def test_a_dialect_it_will_not_drop_is_returned_flagged_unfinished(ctx):
+    llm = FakeLLM(
+        [
+            ModelResponse(text=AS_TEXT, tool_calls=(), items=()),
+            ModelResponse(text=f"still {AS_TEXT}", tool_calls=(), items=()),
+        ]
+    )
+    text = await loop_for(llm, PROFILE).run("go", ctx)
+    assert text.startswith("[tester] Stopped unfinished")
+    # The text is handed back regardless: it holds the work nothing else kept.
+    assert AS_TEXT in text
+    # Asked once, then accepted: reminders cannot eat the budget.
+    assert len(llm.requests) == 2
+
+
+async def test_a_marker_without_a_tool_name_is_a_normal_answer(ctx):
+    """Half the signal is not the signal: a report may quote a target's markup."""
+    quoting = "I found `<function=` in the page's own inline script. Nothing exploitable."
+    llm = FakeLLM([ModelResponse(text=quoting, tool_calls=(), items=())])
+    assert await loop_for(llm, PROFILE).run("go", ctx) == quoting
+    assert len(llm.requests) == 1
+
+
+async def test_a_tool_name_without_a_marker_is_a_normal_answer(ctx):
+    report = "### Scope and method\nI called ping on every endpoint."
+    llm = FakeLLM([ModelResponse(text=report, tool_calls=(), items=())])
+    assert await loop_for(llm, PROFILE).run("go", ctx) == report
+    assert len(llm.requests) == 1
+
+
+async def test_a_hidden_tool_name_does_not_count(ctx):
+    """Only tools advertised to this profile make the match."""
+    profile = AgentProfile(
+        name="tester", system_prompt="", max_rounds=10, denied_tools=("secret",)
+    )
+    text = "<tool_call>secret</tool_call> is what the page's script calls."
+    llm = FakeLLM([ModelResponse(text=text, tool_calls=(), items=())])
+    assert await loop_for(llm, profile).run("go", ctx) == text
+
+
+async def test_the_challenged_round_is_still_billed(ctx):
+    llm = FakeLLM(
+        [
+            ModelResponse(text=AS_TEXT, tool_calls=(), items=(), usage={"total_tokens": 7}),
+            ModelResponse(text="done", tool_calls=(), items=(), usage={"total_tokens": 2}),
+        ]
+    )
+    await loop_for(llm, PROFILE).run("go", ctx)
+    assert ctx.budget.used == 2

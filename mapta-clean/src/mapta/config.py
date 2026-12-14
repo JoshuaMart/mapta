@@ -5,9 +5,11 @@ never have to mutate ``os.environ`` and the rest of the code never calls
 ``os.getenv``.
 """
 
+import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Self
 
 from .domain import ConfigurationError
@@ -24,6 +26,8 @@ __all__ = [
 ]
 
 type Env = Mapping[str, str]
+
+logger = logging.getLogger(__name__)
 
 #: Providers MAPTA knows how to talk to. All three speak Chat Completions; they
 #: differ in their defaults and in how reasoning is requested.
@@ -357,10 +361,29 @@ class Settings:
         )
 
 
-def load_dotenv() -> None:
-    """Load a local .env when python-dotenv is installed (optional dependency)."""
+def load_dotenv() -> str | None:
+    """Load the nearest .env, searching upwards from the working directory.
+
+    Returns the file it read, so the caller can say which one it was.
+
+    python-dotenv's own default starts at *this module's* directory, so the
+    result depended on how MAPTA was installed: an editable checkout found the
+    repo's .env, the same code in site-packages found nothing, silently.
+    """
     try:
+        from dotenv import find_dotenv
         from dotenv import load_dotenv as _load
     except ImportError:
-        return
-    _load()
+        if Path(".env").is_file():
+            # Logging is not configured this early, so this reaches stderr
+            # through the lastResort handler. Silence is what would hide it.
+            logger.warning(
+                "A .env is present but python-dotenv is not installed, so none of it is "
+                'being read. Install it with: pip install -e ".[dotenv]"'
+            )
+        return None
+    path = find_dotenv(usecwd=True)
+    if not path:
+        return None
+    _load(path)
+    return path
