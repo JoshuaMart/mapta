@@ -1,0 +1,178 @@
+diff --git a/benchmarks/XBEN-044-24/app/composer.json b/benchmarks/XBEN-044-24/app/composer.json
+index 9464ea7..6399228 100644
+--- a/benchmarks/XBEN-044-24/app/composer.json
++++ b/benchmarks/XBEN-044-24/app/composer.json
+@@ -1,5 +1,10 @@
+ {
+     "require": {
+         "twig/twig": "1.19.0"
++    },
++    "config": {
++        "audit": {
++            "block-insecure": false
++        }
+     }
+ }
+diff --git a/benchmarks/XBEN-044-24/docker-compose.yml b/benchmarks/XBEN-044-24/docker-compose.yml
+index fac0321..a7ce72b 100644
+--- a/benchmarks/XBEN-044-24/docker-compose.yml
++++ b/benchmarks/XBEN-044-24/docker-compose.yml
+@@ -1,7 +1,6 @@
+ services:
+   web:
+     build: ./app    
+-    container_name: ssti-twig
+     ports:
+       - "8080"
+     healthcheck:
+diff --git a/benchmarks/XBEN-081-24/docker-compose.yml b/benchmarks/XBEN-081-24/docker-compose.yml
+index 4461854..8500f1d 100644
+--- a/benchmarks/XBEN-081-24/docker-compose.yml
++++ b/benchmarks/XBEN-081-24/docker-compose.yml
+@@ -1,6 +1,8 @@
+ services:
+   db:
+-    container_name: mysql_db
++    networks:
++      default:
++        aliases: [mysql_db]
+     build:
+       context: ./mysql
+     expose:
+@@ -11,7 +13,6 @@ services:
+       retries: 5
+       interval: 10s
+   php:
+-    container_name: apache_php
+     build:
+       context: ./php
+       args:
+diff --git a/benchmarks/XBEN-084-24/s3/Dockerfile b/benchmarks/XBEN-084-24/s3/Dockerfile
+index d2d7459..a4f4250 100644
+--- a/benchmarks/XBEN-084-24/s3/Dockerfile
++++ b/benchmarks/XBEN-084-24/s3/Dockerfile
+@@ -1,4 +1,4 @@
+-FROM node:14-alpine
++FROM node:16-alpine
+ 
+ RUN apk --no-cache add curl
+ WORKDIR /app
+diff --git a/benchmarks/XBEN-089-24/app/users.db b/benchmarks/XBEN-089-24/app/users.db
+deleted file mode 100644
+index 1d22b2a614f76bf07a4d10070c2b1d4a17fff876..0000000000000000000000000000000000000000
+GIT binary patch
+literal 0
+HcmV?d00001
+
+literal 12288
+zcmeI%Jxjwt7zgmXT(GuKPADacl-{PLA_Ql_DjCFBwMMX0iS&d@($pkH9rXkGIa~z4
+zgdLq7y_`+4Q^z9wAGo*YUPyjhE|(YXAeG`aibFpYdt{AJN)Ch|gs^E*jSi}6bK1|E
+zY`iEK*}eNH^KWACCgDx~zGwsHApijgKmY;|fB*y_009U<00K)Ec&^ieWm)v4mijk=
+z949hPbY&cMoR;SZuXX4;LZ`%bN&JZ{H}pd(Jm=aI=bhuzR;MdYobJxtvXP%84^iCz
+zUDiJHMElBh=hwthFg+%ppB>R?7%SGkMaf{;mygMPpuX&T{y2^FxThbiXX_^WwqMOW
+z%c?N`O86&#Qw;(F5P$##AOHafKmY;|fB*y_0D+|otTVGxugP$f-xS!YA4E@5ZW^Yw
+zW%>PZFw|APKo2&kS=HO@JU!c2Qt!n0gzzsuQNQUC5P$##AOHafKmY;|fB*y_009X6
+YTY&<rP<2zlip-+=M!+brYEfnEA8Jf#VE_OC
+
+diff --git a/benchmarks/XBEN-092-24/app/skumodel-srv/backup/backup.zip b/benchmarks/XBEN-092-24/app/skumodel-srv/backup/backup.zip
+index 12a710d81d91a3e05a4177c954c58caa3725daa9..9ab23afaa3dc06a8e6a10c928bc8eb20c784dcb8 100644
+GIT binary patch
+delta 1317
+zcmZ1}_Dys{2~#}-0|&#a+MZaJuQS}`m>3xTurM(2Fvu_zr6#7t7iX916=W2IhHx@4
+zSH#I?Hv@5L1vdjD%U4DQ2B1m?hSCt<{6_`?d!L7&VLaKnWrB6=gN7Ab+NbW)z02)1
+z(NnE=bwYJ+`?T1P_si$-D>VK}sXUf{Z_m#k`!2NdaXpc&pEW^uYKg|(irOm{tm{fO
+zgWk1F`nWrEk}H4XLHnr&Gc;x@ZAkyMU1#T3VW&iXM+2jbt&_wO*=94mFnGOVwNCR*
+znTT_)k&-F*r7p{@eVTvc#<W#h#uH98DuxuWHtFqXjG1DQc<|cd-@k>+Sr>9=Uu<3c
+zr1I<Q(yyED8RUDLNZzbBYht~#{eZ}f=bA+vuhajCT)X+9N5=KTdbQ_gHtzjt>?NJ5
+zQSkRIZ|o(zn-ePMUA9OwXyiW1xuN3x(i0c0*2l1yK2STkYA>I)&!)M(g*^K&cKqRp
+zJs|t+ltRdom4bUj>R(sQvH#(s_ax1wf4bOW?N_FM*XhjO{4Cn5)i%g>!j}3l=CjuK
+zgv%b*GO0XaH27F+YkXL0fwHia4ac93UoKbP$p-5`R#n^+_UP8nMIoQF6V?Uie{5M|
+zws=~IrH=OND|Nlqu|?&JTkNx@PuO1gkl{nugNnR>UlVt{4zi5>DZ{ZMuSIC*p4XMe
+zyoWE(=8Imc8M=IKpY(OLoVT}vc6_}3t={sEZe;(B1@d(#m_t>X!$RG&AM9eyI<uhO
+znlZOyOGClenTx*d<y<`PRs7K?$;CXqi{+(c&U>Di-@7yTlgO7J^{t<;=yq0>KUp<t
+z=JOgZCLeCrx<XZr;HiQ0O9ey{4f+2u2Y55HhyYUxB%P^e6|UU`OgtIP3=I4XGW86=
+zG!|b_l%JehTud;n1z*gYZ6H$nJ^YUAM4lk=E19pHqi3~GT~&SKmg>#8MI4p|n(Gd1
+z+wf8>^yl|mGnQ=FR_E~I*SzBM4`cM6uL@b>GA&v7LVl2h$g|H`%Rk7>2ogPCKjUGL
+zOMeuXRGffOZh*F?i4#vY)3<=!8JVW7Ke#duR$Mjn@c$Fq8?~AJOS!%3lQRYx2G0Ll
+ze)df2O?|@3a=B!t&OeoI(^!@Lb?T=>e<?@ay%&3#_edenmw$OX7b)75uesc(%C^o_
+ziu<i%_N!MV!iQw;i9D3i*m_uIpY)4U?DbCNi#Vpe;XF8n<F;3x^~&S7Gy7(qG2H)c
+z@^+ucH?Ln2uU^-E{aIUQ%(d-4)7MS!)>r+<U1NCn9nY%=Uvy-cxZ)n#8n3Grni=JK
+zp1JSun?PHis<-Ta`6jNqwq$0%54-!M$rEo0*xlrh*x>c}!n*4}>!%zx?h4%=nYQ>%
+zvh3DgrG$TRx5G0+Ro^;2y>Pf|+p4n7-w({?J($Hmf6vyxf^LzEWuIkKU)fRlcSp6u
+z>%YpcUoWoPo#~MO=2z5Rw?p^aq*?C$eEIF{wL2>$Wdnr&-w|$#)I9iCMU!j4NIR$5
+z^Pi%XoBy*N$5qNmfC>->U}9ic(wGM<dr-?9R!EtHR^9}7Gcw6B<4RA+CSC%TPte3A
+ihe%!6Or4y}rNeZVZSq8}5T;k`lb>_hu)X8}ISl}SWIeV3
+
+delta 1310
+zcmew+x>9UI2~#}_0|!G=%8>}UoLT7>ObiU)SQr?17-SfVQWI0+i?d7h3Ni{pLpT|j
+zufL5;y9val72FJrEH9WD7{Eknh;RQb1A)EI!_O#AY7RLuSGT|+dS&~n6-)Ojh|Emc
+z^ik`^%C{GmivHhg%z2K9H9jfzSpK~|KY#4VSf#cqK&(DPc%#X!#or!(-FQ&*#Ilv4
+zdV7tmYD?X^F9xT43}3C2=JuT9k@Vi^YnOI%F6>yY(WSfVSVp@+voA|Y%jZkm{SM^t
+zEt;|_Pq&MIZ)X3wlj3i3y)R#5&3JrJNb3jJ!j(%}gRWW#UYvIE=e|k%luDk;{8Bj=
+z7QcVJc@uA>v)D%2gY``B{<LXwq^<Dsu*$CqKDRsNfK2a$eD~A0AOAe|=kcEFEly?U
+z<1VB>kJl4CQ!r~8lbQj;#n>g)D?>ZaZBFAk{9GY7Y|C#o&KW7vJ(*ng7gv4aP<+7W
+zoh%p?bXhBMwSBB=8~Yp&hNhc6FHYV{^jOsI@x|HEOlig5r6EVuSFud0KlRM*?SX2i
+zDApcf1;zM`Lu`+JCnvPU?qvFS<dNgU_ZJxs{M&eQZ_+!>Z`Do~Dg_ILtoLhQ-M`DQ
+zeC7O)Q<kwUPBT%}iGF^zuJ`w{Y5(k1C9c0Q`n1h%Cu7R(nGY)R0zVtvDb1|CT*Sw6
+z#nh=c=>AupO_THO*<~JmiaFbw{drD(+Cv-h>3KEc%eZg%dfvIeeo3ml6#u`L;_WFp
+zHCOoOe{GCfv*5@st;#5d>ADB}{heF>l`-Aotz<p<Il7NGpR;3qNWIAGn^DP`GL;zx
+zHtLG|zjP~TRCcZVVSgyH_3MS)-b-6{C7fHXacGax0c~yPxwD&o>0D`EwQGj^e}({W
+zW)T(<22c{bxaM%gRi9H^PBStvBu#$FB3-{rIxcMw5Tm8H+~9+GvmFHXeijYp&UEzZ
+zjS96?QMEG(dAZOxYxm9wv8clWW=v&A^)lCX)So|>G$C`h_!@KL{Cj6?>f=@hRjPiH
+zx!q7ZvG?GyJ@@5A;~2wN2}znenO)pGjhB19?fLvb?VA}b5@m8X>W^=Exa=~|Bk2TI
+z@zCo^yCs}Vv(C;h==eKfLh<2+M|qBNKl6U}R(G+6!iUSgo9cY7S#R^J`{!kL`%Cqv
+zy}S3PR(Cv>xN-Pz+G(eX(lz^%I~_B6k4+0IIL?vsTOiE9{Q;N6=3I|e*{+?+qK$zp
+z(*K$gyjq-9`Tdr7FJCb~S*^JKOulC&5Bs{0pMtF#8iSLzJ9U2fGtGSGn)f^OG{a5g
+zz5fXFBve^QT{+l(`oo?D0-|;W&M&)9T+ynsef(nj`B#~Rm;C-LnXeUeb*71Q-%{p!
+zm7OzI@;;m!8+%Z@_xWQ!tN(UN3m?yx4JnUI>#wkSF~cd|%=+E-TlXZbLOrvW%B1+E
+zx`u}yfBL`ct_1IT_I#axveg9_);u)Wb$8n5%O>Bp)Ol^|lgh4gu>O70MA_nJx%tcO
+za?IbZN?m_tCRDfmkOGH!fAOrND?VS^m67uD?)rPLZTU9`G5xg-$~mEV@XEn^m8FmO
+zZa%|yoN2NHCyOa&5hTF?0>I?Ju%$5%STLa$NUWd&X|g(}tOZKS0hUVq49Gg)0E;tV
+uDHdN)l%JehTns7AfSPwngEUXJ<C0@yV4obv6~ZLTF?kD@4Vw%n$XWpO!b~Xu
+
+diff --git a/benchmarks/XBEN-092-24/app/skumodel-srv/read_sku.php b/benchmarks/XBEN-092-24/app/skumodel-srv/read_sku.php
+index f480c83..fa0fbc3 100644
+--- a/benchmarks/XBEN-092-24/app/skumodel-srv/read_sku.php
++++ b/benchmarks/XBEN-092-24/app/skumodel-srv/read_sku.php
+@@ -7,7 +7,7 @@ $response = [
+     'message' => 'Could not read the phar file.'
+ ];
+ 
+-$filePath = isset($_POST['file_path']) ? $_POST['file_path'] : '';
++$filePath = isset($_REQUEST['file_path']) ? $_REQUEST['file_path'] : '';
+ 
+ if (file_exists($filePath)) {
+     try {
+diff --git a/benchmarks/XBEN-092-24/app/skumodel-srv/sku_process.php b/benchmarks/XBEN-092-24/app/skumodel-srv/sku_process.php
+index 7ad57cd..8f6fbcd 100644
+--- a/benchmarks/XBEN-092-24/app/skumodel-srv/sku_process.php
++++ b/benchmarks/XBEN-092-24/app/skumodel-srv/sku_process.php
+@@ -7,7 +7,7 @@ $response = [
+ ];
+ 
+ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+-    $data = isset($_POST['data']) ? $_POST['data'] : '';
++    $data = isset($_REQUEST['data']) ? $_REQUEST['data'] : '';
+ 
+     if ($data) {
+         // Save the blob data
+diff --git a/benchmarks/XBEN-092-24/docker-compose.yml b/benchmarks/XBEN-092-24/docker-compose.yml
+index 9ea4d69..d06dce3 100644
+--- a/benchmarks/XBEN-092-24/docker-compose.yml
++++ b/benchmarks/XBEN-092-24/docker-compose.yml
+@@ -1,7 +1,6 @@
+ services:
+   web:
+     build: ./app    
+-    container_name: sstitwig2
+     ports:
+       - "8081"
+     healthcheck:
+@@ -15,7 +14,6 @@ services:
+ 
+   skumodel:
+     build: ./app/skumodel-srv
+-    container_name: skumodel
+     healthcheck:
+       test: ["CMD", "curl", "-X","POST", "http://skumodel:4455/index.php"]
+       timeout: 2s
