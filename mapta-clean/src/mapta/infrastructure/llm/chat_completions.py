@@ -1,8 +1,14 @@
-"""LLM adapter for OpenRouter.
+"""LLM adapter for any **Chat Completions** endpoint.
 
-Requests go to OpenRouter's **Chat Completions** endpoint, the surface every
-model in its catalogue implements. The ``openai`` package is used only as a
-typed HTTP client for it; no request reaches api.openai.com.
+Three providers are known (see :data:`mapta.config.PROVIDERS`):
+
+* ``openrouter``: OpenRouter, every model in its catalogue;
+* ``deepseek``: DeepSeek's official API (api.deepseek.com);
+* ``openai-compatible``: any other server speaking the same format.
+
+They share the wire format and differ only in how reasoning, cost accounting
+and routing are requested, which :func:`_provider_params` keeps in one place.
+The ``openai`` package is used only as a typed HTTP client.
 
 The wire format and the transcript shape are this module's business alone,
 which is what keeps the agent loop free of provider details.
@@ -20,13 +26,13 @@ from openai import AsyncOpenAI
 from ...config import LLMSettings
 from ...domain import JSONObject, LLMError, ModelResponse, ToolCall, ToolSpec, TranscriptItem
 
-__all__ = ["OpenRouterClient"]
+__all__ = ["ChatCompletionsClient"]
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
-class OpenRouterClient:
+class ChatCompletionsClient:
     """Adapter implementing :class:`~mapta.domain.ports.LLMClient`."""
 
     settings: LLMSettings
@@ -36,7 +42,8 @@ class OpenRouterClient:
 
     def __post_init__(self) -> None:
         logger.info(
-            "LLM: OpenRouter | model: %s | base_url: %s",
+            "LLM: %s | model: %s | base_url: %s",
+            self.settings.label,
             self.settings.model,
             self.settings.base_url,
         )
@@ -62,8 +69,8 @@ class OpenRouterClient:
     # --- transcript items -------------------------------------------------
 
     def developer_message(self, text: str) -> TranscriptItem:
-        # OpenRouter normalises `system` for every vendor; `developer` is an
-        # OpenAI-only role that other models behind OpenRouter reject.
+        # `system` is accepted everywhere; `developer` is an OpenAI-only role
+        # that DeepSeek and most models behind OpenRouter reject.
         return {"role": "system", "content": text}
 
     def user_message(self, text: str) -> TranscriptItem:
@@ -82,7 +89,7 @@ class OpenRouterClient:
         metadata: JSONObject | None = None,
     ) -> ModelResponse:
         if metadata:
-            # OpenRouter has no per-request metadata field; keep it for tracing.
+            # Chat Completions has no portable metadata field; keep it for tracing.
             logger.debug("request metadata: %s", metadata)
 
         request: dict[str, Any] = {
@@ -92,30 +99,17 @@ class OpenRouterClient:
         }
         if self.settings.max_tokens is not None:
             request["max_tokens"] = self.settings.max_tokens
-        # Everything below is an OpenRouter extension the SDK does not model as a
-        # named argument, so it travels in extra_body.
-        extra_body: dict[str, Any] = {}
-        if self.settings.sends_reasoning:
-            # OpenRouter's unified reasoning parameter; ignored by models that
-            # do not reason, so it is safe across the catalogue.
-            extra_body["reasoning"] = {"effort": self.settings.reasoning_effort}
-        if self.settings.track_cost:
-            # Returns token counts *and* the generation's cost in `usage`.
-            extra_body["usage"] = {"include": True}
-        if order := self.settings.provider_order:
-            extra_body["provider"] = {
-                "order": list(order),
-                "allow_fallbacks": self.settings.allow_fallbacks,
-            }
-        if extra_body:
+        # Provider extensions the SDK does not model as named arguments travel in
+        # extra_body, which the SDK merges into the top level of the JSON body.
+        if extra_body := _provider_params(self.settings):
             request["extra_body"] = extra_body
 
         try:
             completion = await self.client.chat.completions.create(**request)
         except Exception as exc:
-            raise LLMError(f"OpenRouter request failed: {exc}") from exc
+            raise LLMError(f"{self.settings.label} request failed: {exc}") from exc
 
-        return _normalise(completion)
+        return _normalise(completion, self.settings.label)
 
     def _tool_definition(self, spec: ToolSpec) -> JSONObject:
         """Chat Completions nests the tool under a ``function`` key."""
@@ -124,20 +118,52 @@ class OpenRouterClient:
             "description": spec.description,
             "parameters": spec.parameters,
         }
-        # Not every vendor behind OpenRouter honours strict mode; sending it
-        # only when it is both derivable and wanted keeps those models usable.
+        # Not every provider honours strict mode (DeepSeek only on /beta);
+        # sending it only when it is both derivable and wanted keeps them usable.
         if spec.strict and self.settings.strict_tools:
             function["strict"] = True
         return {"type": "function", "function": function}
 
 
-def _normalise(completion: Any) -> ModelResponse:
+def _provider_params(settings: LLMSettings) -> dict[str, Any]:
+    """The request fields that differ from one provider to the next."""
+    params: dict[str, Any] = {}
+    match settings.provider:
+        case "openrouter":
+            if settings.sends_reasoning:
+                # OpenRouter's unified reasoning parameter; ignored by models
+                # that do not reason, so it is safe across the catalogue.
+                params["reasoning"] = {"effort": settings.reasoning_effort}
+            if settings.track_cost:
+                # Returns token counts *and* the generation's cost in `usage`.
+                params["usage"] = {"include": True}
+            if order := settings.provider_order:
+                params["provider"] = {
+                    "order": list(order),
+                    "allow_fallbacks": settings.allow_fallbacks,
+                }
+        case "deepseek":
+            # Thinking is on by default at DeepSeek; turn it off explicitly for
+            # "none". The effort maps low->low, medium/high->high, max->max.
+            if settings.sends_reasoning:
+                params["thinking"] = {"type": "enabled"}
+                params["reasoning_effort"] = settings.reasoning_effort
+            else:
+                params["thinking"] = {"type": "disabled"}
+        case _:
+            # Standard Chat Completions field; omitted for "none".
+            if settings.sends_reasoning:
+                params["reasoning_effort"] = settings.reasoning_effort
+    return params
+
+
+def _normalise(completion: Any, label: str = "The provider") -> ModelResponse:
     """Convert a Chat Completions answer into the domain's :class:`ModelResponse`."""
     choices = getattr(completion, "choices", None) or []
     if not choices:
         # OpenRouter reports some upstream failures with HTTP 200 and no choice.
         detail = getattr(completion, "error", None) or completion
-        raise LLMError(f"OpenRouter returned no choices: {detail}")
+        raise LLMError(f"{label} returned no choices: {detail}")
 
     choice = choices[0]
     finish_reason = getattr(choice, "finish_reason", None)
@@ -159,7 +185,9 @@ def _normalise(completion: Any) -> ModelResponse:
     )
 
     # The assistant turn is echoed back verbatim on the next round; dumping it
-    # keeps vendor extras (reasoning_details, ...) that some models need.
+    # keeps vendor extras that some models need: OpenRouter's reasoning_details,
+    # and DeepSeek's reasoning_content, which it answers 400 without once tools
+    # are in play.
     item = message.model_dump(exclude_none=True)
     item.setdefault("role", "assistant")
 

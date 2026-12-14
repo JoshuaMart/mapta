@@ -7,7 +7,7 @@ from mapta.domain import ConfigurationError
 
 
 def test_missing_key_is_refused():
-    with pytest.raises(ConfigurationError, match="OPENROUTER_API_KEY is not set"):
+    with pytest.raises(ConfigurationError, match="LLM_API_KEY or OPENROUTER_API_KEY is not set"):
         LLMSettings.from_env({})
 
 
@@ -73,6 +73,92 @@ def test_provider_routing_preferences_are_parsed():
     )
     assert settings.provider_order == ("anthropic", "google-vertex")
     assert settings.allow_fallbacks is False
+
+
+def test_generic_names_win_over_the_legacy_ones():
+    settings = LLMSettings.from_env(
+        {
+            "LLM_API_KEY": "generic",
+            "OPENROUTER_API_KEY": "legacy",
+            "LLM_MODEL": "google/gemini-2.5-pro",
+            "MODEL": "legacy-model",
+            "LLM_BASE_URL": "https://gw.test/v1",
+            "OPENROUTER_BASE_URL": "https://legacy.test/v1",
+            "LLM_REASONING_EFFORT": "LOW",
+            "LLM_MAX_TOKENS": "4000",
+            "LLM_STRICT_TOOLS": "0",
+        }
+    )
+    assert settings.provider == "openrouter"
+    assert settings.api_key == "generic"
+    assert settings.model == "google/gemini-2.5-pro"
+    assert settings.base_url == "https://gw.test/v1"
+    assert settings.reasoning_effort == "low"
+    assert settings.max_tokens == 4000
+    assert settings.strict_tools is False
+
+
+def test_deepseek_defaults():
+    settings = LLMSettings.from_env({"LLM_PROVIDER": "DeepSeek", "LLM_API_KEY": "sk-ds"})
+    assert settings.provider == "deepseek"
+    assert settings.label == "DeepSeek"
+    assert settings.base_url == "https://api.deepseek.com"
+    assert settings.model == "deepseek-flash"
+    assert settings.strict_tools is False
+    assert settings.default_headers == {}
+
+
+def test_deepseek_accepts_its_own_key_name():
+    settings = LLMSettings.from_env({"LLM_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "sk-ds"})
+    assert settings.api_key == "sk-ds"
+
+
+def test_deepseek_ignores_openrouter_only_names():
+    with pytest.raises(ConfigurationError, match="LLM_API_KEY or DEEPSEEK_API_KEY"):
+        LLMSettings.from_env({"LLM_PROVIDER": "deepseek", "OPENROUTER_API_KEY": "sk-or"})
+    settings = LLMSettings.from_env(
+        {
+            "LLM_PROVIDER": "deepseek",
+            "LLM_API_KEY": "sk-ds",
+            "OPENROUTER_BASE_URL": "https://openrouter.ai/api/v1",
+        }
+    )
+    assert settings.base_url == "https://api.deepseek.com"
+
+
+def test_deepseek_beta_endpoint_turns_strict_on():
+    settings = LLMSettings.from_env(
+        {
+            "LLM_PROVIDER": "deepseek",
+            "LLM_API_KEY": "sk-ds",
+            "LLM_BASE_URL": "https://api.deepseek.com/beta",
+        }
+    )
+    assert settings.strict_tools is True
+
+
+def test_openai_compatible_needs_an_endpoint_and_a_model():
+    with pytest.raises(ConfigurationError, match="set LLM_BASE_URL and LLM_MODEL"):
+        LLMSettings.from_env({"LLM_PROVIDER": "openai-compatible", "LLM_API_KEY": "k"})
+    settings = LLMSettings.from_env(
+        {
+            "LLM_PROVIDER": "openai-compatible",
+            "LLM_API_KEY": "k",
+            "LLM_BASE_URL": "http://localhost:8000/v1",
+            "LLM_MODEL": "qwen3",
+        }
+    )
+    assert (settings.base_url, settings.model) == ("http://localhost:8000/v1", "qwen3")
+
+
+def test_unknown_provider_is_refused():
+    with pytest.raises(ConfigurationError, match="LLM_PROVIDER='mistral' is not supported"):
+        LLMSettings.from_env({"LLM_PROVIDER": "mistral", "LLM_API_KEY": "k"})
+
+
+def test_a_bad_max_tokens_names_the_variable_that_was_set():
+    with pytest.raises(ConfigurationError, match="LLM_MAX_TOKENS='lots'"):
+        LLMSettings.from_env({"LLM_API_KEY": "k", "LLM_MAX_TOKENS": "lots"})
 
 
 def test_telegram_needs_both_a_token_and_a_chat():

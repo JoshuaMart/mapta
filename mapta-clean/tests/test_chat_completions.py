@@ -1,4 +1,4 @@
-"""The OpenRouter adapter owns the wire format; this pins it down."""
+"""The Chat Completions adapter owns the wire format; this pins it down per provider."""
 
 import json
 
@@ -7,7 +7,7 @@ import pytest
 
 from mapta.config import LLMSettings
 from mapta.domain import LLMError, ToolSpec
-from mapta.infrastructure.llm import OpenRouterClient
+from mapta.infrastructure.llm import ChatCompletionsClient
 
 SPEC = ToolSpec(
     name="sandbox_run_command",
@@ -27,13 +27,13 @@ def completion(**message) -> dict:
     }
 
 
-def client_for(body, captured: list[httpx.Request], **settings_overrides) -> OpenRouterClient:
+def client_for(body, captured: list[httpx.Request], **settings_overrides) -> ChatCompletionsClient:
     def handler(request: httpx.Request) -> httpx.Response:
         captured.append(request)
         return httpx.Response(200, json=body() if callable(body) else body)
 
     settings = LLMSettings(api_key="sk-or", **settings_overrides)
-    return OpenRouterClient(
+    return ChatCompletionsClient(
         settings, httpx.AsyncClient(transport=httpx.MockTransport(handler))
     )
 
@@ -103,7 +103,7 @@ async def test_provider_routing_is_forwarded(captured):
 
 
 def test_transcript_items_use_roles_every_vendor_accepts():
-    client = OpenRouterClient(LLMSettings(api_key="sk-or"))
+    client = ChatCompletionsClient(LLMSettings(api_key="sk-or"))
     # `developer` is OpenAI-only; OpenRouter normalises `system` for all vendors.
     assert client.developer_message("be brief") == {"role": "system", "content": "be brief"}
     assert client.user_message("go") == {"role": "user", "content": "go"}
@@ -179,7 +179,7 @@ async def test_transport_failures_become_llm_errors():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("unreachable")
 
-    client = OpenRouterClient(
+    client = ChatCompletionsClient(
         LLMSettings(api_key="sk-or"),
         httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
@@ -212,3 +212,101 @@ async def test_a_complete_answer_is_not_flagged(captured):
         transcript=[], tools=[]
     )
     assert response.truncated is False
+
+
+# --- DeepSeek -------------------------------------------------------------
+
+
+def deepseek(body, captured, **overrides) -> ChatCompletionsClient:
+    return client_for(body, captured, provider="deepseek", **overrides)
+
+
+async def test_deepseek_requests_go_to_the_official_api(captured):
+    await deepseek(completion(content="hi"), captured).respond(transcript=[], tools=[])
+    request = captured[0]
+    assert str(request.url) == "https://api.deepseek.com/chat/completions"
+    assert json.loads(request.content)["model"] == "deepseek-flash"
+    # OpenRouter's attribution headers are not sent elsewhere.
+    assert "x-title" not in request.headers
+
+
+async def test_deepseek_thinking_and_effort_are_requested(captured):
+    await deepseek(completion(content="hi"), captured, reasoning_effort="max").respond(
+        transcript=[], tools=[]
+    )
+    body = json.loads(captured[0].content)
+    assert body["thinking"] == {"type": "enabled"}
+    assert body["reasoning_effort"] == "max"
+    # No OpenRouter extensions.
+    assert not {"reasoning", "usage", "provider"} & body.keys()
+
+
+async def test_deepseek_thinking_is_disabled_for_none(captured):
+    await deepseek(completion(content="hi"), captured, reasoning_effort="none").respond(
+        transcript=[], tools=[]
+    )
+    body = json.loads(captured[0].content)
+    assert body["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in body
+
+
+async def test_deepseek_strict_is_off_outside_the_beta_endpoint(captured):
+    await deepseek(completion(content="hi"), captured).respond(transcript=[], tools=[SPEC])
+    assert "strict" not in json.loads(captured[0].content)["tools"][0]["function"]
+
+
+async def test_deepseek_strict_is_on_with_the_beta_endpoint(captured):
+    client = deepseek(completion(content="hi"), captured, base_url="https://api.deepseek.com/beta")
+    await client.respond(transcript=[], tools=[SPEC])
+    assert str(captured[0].url) == "https://api.deepseek.com/beta/chat/completions"
+    assert json.loads(captured[0].content)["tools"][0]["function"]["strict"] is True
+
+
+async def test_deepseek_reasoning_content_is_echoed_back(captured):
+    # DeepSeek answers 400 when reasoning_content is dropped while tools are in play.
+    body = completion(
+        content="",
+        reasoning_content="Need to list files first.",
+        tool_calls=[
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "sandbox_run_command", "arguments": "{}"},
+            }
+        ],
+    )
+    response = await deepseek(body, captured).respond(transcript=[], tools=[SPEC])
+    (item,) = response.items
+    assert item["reasoning_content"] == "Need to list files first."
+
+
+async def test_deepseek_errors_name_the_provider():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("unreachable")
+
+    client = ChatCompletionsClient(
+        LLMSettings(api_key="sk-ds", provider="deepseek"),
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(LLMError, match="DeepSeek request failed"):
+        await client.respond(transcript=[], tools=[])
+
+
+# --- any other compatible server ------------------------------------------
+
+
+async def test_openai_compatible_sends_the_standard_effort_field_only(captured):
+    client = client_for(
+        completion(content="hi"),
+        captured,
+        provider="openai-compatible",
+        base_url="http://localhost:8000/v1",
+        model="qwen3",
+        reasoning_effort="low",
+    )
+    await client.respond(transcript=[], tools=[SPEC])
+    body = json.loads(captured[0].content)
+    assert str(captured[0].url) == "http://localhost:8000/v1/chat/completions"
+    assert body["reasoning_effort"] == "low"
+    assert not {"reasoning", "usage", "provider", "thinking"} & body.keys()
+    assert "strict" not in body["tools"][0]["function"]

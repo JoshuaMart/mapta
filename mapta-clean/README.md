@@ -27,21 +27,32 @@ the ones above.
 | Layer | Package | Contents |
 |---|---|---|
 | Interface | `mapta.interface` | CLI, and `container.py`, the one place adapters are chosen |
-| Infrastructure | `mapta.infrastructure` | `OpenRouterClient`, `DockerSandbox`, `TelegramNotifier`, `MailTmMailbox`, `FileReportStore` |
+| Infrastructure | `mapta.infrastructure` | `ChatCompletionsClient`, `DockerSandbox`, `TelegramNotifier`, `MailTmMailbox`, `FileReportStore` |
 | Application | `mapta.application` | `ScanService`, `AgentLoop`, `ToolRegistry`, the tools |
 | Domain | `mapta.domain` | Data structures, errors, and the ports everything else depends on |
 
-Model calls go to OpenRouter's Chat Completions endpoint, so any slug from
-[openrouter.ai/models](https://openrouter.ai/models) works.
+Model calls go to a Chat Completions endpoint, picked with `LLM_PROVIDER`:
+
+| `LLM_PROVIDER` | Endpoint | Default model |
+|---|---|---|
+| `openrouter` (default) | `https://openrouter.ai/api/v1`: any slug from [openrouter.ai/models](https://openrouter.ai/models) | `openai/gpt-5` |
+| `deepseek` | `https://api.deepseek.com`, DeepSeek's official API | `deepseek-flash` |
+| `openai-compatible` | any other compatible server; set `LLM_BASE_URL` and `LLM_MODEL` | none |
+
+`LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL`, `LLM_REASONING_EFFORT`,
+`LLM_MAX_TOKENS` and `LLM_STRICT_TOOLS` apply to every provider. The older
+names (`OPENROUTER_API_KEY`, `MODEL`, ...) are still read as fallbacks.
 
 ## Run
 
-Requires Python 3.14+, Docker, and an [OpenRouter](https://openrouter.ai/keys) key.
+Requires Python 3.14+, Docker, and an API key for the provider: an
+[OpenRouter](https://openrouter.ai/keys) key by default, or a
+[DeepSeek](https://platform.deepseek.com/api_keys) key.
 
 ```bash
 python3.14 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,dotenv]"
-cp .env.example .env          # set OPENROUTER_API_KEY
+cp .env.example .env          # set LLM_PROVIDER and LLM_API_KEY
 
 mapta -t https://target.example.com
 ```
@@ -50,6 +61,7 @@ mapta -t https://target.example.com
 mapta --list-tools                       # tool schemas, no API key needed
 mapta -f targets.txt -c 4                # several targets, four at a time
 mapta -t https://a.test -m anthropic/claude-sonnet-4.5
+LLM_PROVIDER=deepseek mapta -t https://a.test -m deepseek-v4-pro
 ```
 
 Reports land in `scan-results/<target>.md` with a JSON usage log beside each

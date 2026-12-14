@@ -4,7 +4,7 @@ Layers, outermost last::
 
     domain          data structures, errors, ports (no I/O, no dependencies)
     application     use cases: the agent loop, the scan service, the tools
-    infrastructure  adapters: OpenRouter, Docker, Telegram, mail.tm, files
+    infrastructure  adapters: Chat Completions (OpenRouter, DeepSeek), Docker, Telegram, mail.tm
     interface       CLI and the composition root that wires it all together
 
 Dependencies only ever point inwards.

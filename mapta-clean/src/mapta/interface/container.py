@@ -10,9 +10,9 @@ from ..application import ScanService, default_registry
 from ..application.prompts import MAIN_AGENT, SANDBOX_AGENT, VALIDATOR_AGENT, AgentProfile
 from ..config import Settings
 from ..infrastructure import (
+    ChatCompletionsClient,
     FileReportStore,
     MailTmMailboxFactory,
-    OpenRouterClient,
     TelegramNotifier,
     build_sandbox_factory,
 )
@@ -36,7 +36,7 @@ class Container:
 
     settings: Settings
     scans: ScanService
-    llm: OpenRouterClient
+    llm: ChatCompletionsClient
     telegram: TelegramNotifier | None
 
     async def aclose(self) -> None:
@@ -48,7 +48,7 @@ class Container:
 def build_scan_service(settings: Settings) -> Container:
     """Assemble every adapter the scan service needs."""
     telegram = TelegramNotifier(settings.telegram) if settings.telegram.enabled else None
-    llm = OpenRouterClient(settings.llm)
+    llm = ChatCompletionsClient(settings.llm)
     service = ScanService(
         llm=llm,
         registry=default_registry(),

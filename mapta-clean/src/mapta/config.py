@@ -13,6 +13,7 @@ from typing import Self
 from .domain import ConfigurationError
 
 __all__ = [
+    "PROVIDERS",
     "LLMSettings",
     "ReportSettings",
     "SandboxSettings",
@@ -24,10 +25,43 @@ __all__ = [
 
 type Env = Mapping[str, str]
 
-#: OpenRouter's OpenAI-compatible endpoint.
-DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-#: Any slug from https://openrouter.ai/models works; override with $MODEL.
-DEFAULT_MODEL = "openai/gpt-5"
+#: Providers MAPTA knows how to talk to. All three speak Chat Completions; they
+#: differ in their defaults and in how reasoning is requested.
+PROVIDERS = ("openrouter", "deepseek", "openai-compatible")
+DEFAULT_PROVIDER = "openrouter"
+
+#: Per-provider defaults: (base URL, model, strict tool schemas).
+#: ``openai-compatible`` has none: LLM_BASE_URL and LLM_MODEL are required.
+_PROVIDER_DEFAULTS: dict[str, tuple[str, str, bool]] = {
+    # Any slug from https://openrouter.ai/models works.
+    "openrouter": ("https://openrouter.ai/api/v1", "openai/gpt-5", True),
+    # DeepSeek honours `strict` only on its /beta endpoint, so it stays off here.
+    "deepseek": ("https://api.deepseek.com", "deepseek-flash", False),
+    "openai-compatible": ("", "", False),
+}
+
+#: Where to create a key, for the "key is not set" message.
+_KEY_HINTS = {
+    "openrouter": "https://openrouter.ai/keys",
+    "deepseek": "https://platform.deepseek.com/api_keys",
+    "openai-compatible": "your provider",
+}
+
+#: Kept for backwards compatibility: the OpenRouter defaults.
+DEFAULT_BASE_URL, DEFAULT_MODEL, _ = _PROVIDER_DEFAULTS["openrouter"]
+
+
+def _first(env: Env, *names: str) -> str | None:
+    """The first non-empty value among ``names``: generic name first, legacy after."""
+    for name in names:
+        if value := env.get(name, "").strip():
+            return value
+    return None
+
+
+def _pick(env: Env, *names: str) -> str:
+    """The first of ``names`` that is set, so errors name the variable actually used."""
+    return next((name for name in names if env.get(name, "").strip()), names[0])
 
 
 def _number[T: (int, float)](env: Env, name: str, default: T, cast: type[T]) -> T:
@@ -56,33 +90,73 @@ def _csv(raw: str | None) -> tuple[str, ...]:
 
 @dataclass(frozen=True, slots=True)
 class LLMSettings:
-    """Everything the OpenRouter adapter needs to issue a request."""
+    """Everything the Chat Completions adapter needs to issue a request.
+
+    ``base_url``, ``model`` and ``strict_tools`` left unset take the provider's
+    default; see :data:`_PROVIDER_DEFAULTS`.
+    """
 
     api_key: str
-    model: str = DEFAULT_MODEL
-    base_url: str = DEFAULT_BASE_URL
+    #: One of :data:`PROVIDERS`.
+    provider: str = DEFAULT_PROVIDER
+    model: str = ""
+    base_url: str = ""
     reasoning_effort: str = "high"
     #: Output cap per answer. None leaves the provider's default in place;
     #: raise it when long tool-call arguments are being cut off.
     max_tokens: int | None = None
+    #: None means the provider's default.
+    strict_tools: bool | None = None
+    # --- OpenRouter only -------------------------------------------------
     #: Sent as X-Title / HTTP-Referer, which OpenRouter uses for its rankings.
     app_name: str = "MAPTA"
     site_url: str | None = None
     #: Ask OpenRouter to return the generation's cost alongside token counts.
     track_cost: bool = True
-    #: Some vendors behind OpenRouter reject strict tool schemas.
-    strict_tools: bool = True
     #: Optional upstream routing preference, e.g. ("anthropic", "google-vertex").
     provider_order: tuple[str, ...] = ()
     allow_fallbacks: bool = True
 
+    def __post_init__(self) -> None:
+        if self.provider not in PROVIDERS:
+            raise ConfigurationError(
+                f"LLM_PROVIDER={self.provider!r} is not supported; "
+                f"pick one of: {', '.join(PROVIDERS)}."
+            )
+        base_url, model, strict = _PROVIDER_DEFAULTS[self.provider]
+        # Frozen dataclass: fill the provider defaults in place, once.
+        object.__setattr__(self, "base_url", (self.base_url or base_url).rstrip("/"))
+        object.__setattr__(self, "model", self.model or model)
+        if self.strict_tools is None:
+            # DeepSeek's beta endpoint is the one that honours strict schemas.
+            strict = strict or (
+                self.provider == "deepseek" and self.base_url.endswith("/beta")
+            )
+            object.__setattr__(self, "strict_tools", strict)
+        if not self.base_url or not self.model:
+            raise ConfigurationError(
+                f"LLM_PROVIDER={self.provider} has no default endpoint or model: "
+                "set LLM_BASE_URL and LLM_MODEL."
+            )
+
+    @property
+    def label(self) -> str:
+        """Human-readable provider name, for logs and errors."""
+        return {
+            "openrouter": "OpenRouter",
+            "deepseek": "DeepSeek",
+            "openai-compatible": "OpenAI-compatible",
+        }[self.provider]
+
     @property
     def sends_reasoning(self) -> bool:
-        """False for models that reject a ``reasoning`` field."""
+        """False for models that reject a reasoning field."""
         return self.reasoning_effort not in ("none", "off", "")
 
     @property
     def default_headers(self) -> dict[str, str]:
+        if self.provider != "openrouter":
+            return {}
         headers = {"X-Title": self.app_name}
         if self.site_url:
             headers["HTTP-Referer"] = self.site_url
@@ -96,28 +170,52 @@ class LLMSettings:
         model: str | None = None,
         reasoning: str | None = None,
     ) -> Self:
-        """Build settings from the environment, with CLI overrides on top."""
+        """Build settings from the environment, with CLI overrides on top.
+
+        Generic ``LLM_*`` names win; the older provider-specific names
+        (``OPENROUTER_API_KEY``, ``MODEL``, ...) are still read as fallbacks.
+        """
         env = os.environ if env is None else env
 
-        api_key = env.get("OPENROUTER_API_KEY", "").strip()
+        provider = (_first(env, "LLM_PROVIDER") or DEFAULT_PROVIDER).lower()
+        if provider not in PROVIDERS:
+            raise ConfigurationError(
+                f"LLM_PROVIDER={provider!r} is not supported; "
+                f"pick one of: {', '.join(PROVIDERS)}."
+            )
+        openrouter = provider == "openrouter"
+
+        # Provider-specific legacy names apply only to the provider they name.
+        legacy_key = {"openrouter": "OPENROUTER_API_KEY", "deepseek": "DEEPSEEK_API_KEY"}
+        key_names = ("LLM_API_KEY", *([legacy_key[provider]] if provider in legacy_key else []))
+        api_key = _first(env, *key_names)
         if not api_key:
             raise ConfigurationError(
-                "OPENROUTER_API_KEY is not set. Create a key at "
-                "https://openrouter.ai/keys, then export it or add it to a .env "
-                "file (see .env.example)."
+                f"{' or '.join(key_names)} is not set. "
+                f"Create a key at {_KEY_HINTS[provider]}, then export it or add it "
+                "to a .env file (see .env.example)."
             )
+
+        def openrouter_only(name: str) -> tuple[str, ...]:
+            return (name,) if openrouter else ()
+
+        strict_name = _pick(env, "LLM_STRICT_TOOLS", *openrouter_only("OPENROUTER_STRICT_TOOLS"))
 
         return cls(
             api_key=api_key,
-            model=model or env.get("MODEL") or DEFAULT_MODEL,
-            base_url=(env.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/"),
-            reasoning_effort=(reasoning or env.get("REASONING_EFFORT", "high")).strip().lower(),
+            provider=provider,
+            model=model or _first(env, "LLM_MODEL", "MODEL") or "",
+            base_url=_first(env, "LLM_BASE_URL", *openrouter_only("OPENROUTER_BASE_URL")) or "",
+            reasoning_effort=(
+                reasoning or _first(env, "LLM_REASONING_EFFORT", "REASONING_EFFORT") or "high"
+            ).lower(),
             # 0 and unset both mean "leave the provider default alone".
-            max_tokens=_number(env, "MAX_TOKENS", 0, int) or None,
+            max_tokens=_number(env, _pick(env, "LLM_MAX_TOKENS", "MAX_TOKENS"), 0, int) or None,
+            # Unset means the provider's default.
+            strict_tools=_flag(env, strict_name, True) if _first(env, strict_name) else None,
             app_name=env.get("OPENROUTER_APP_NAME", "MAPTA"),
             site_url=env.get("OPENROUTER_SITE_URL") or None,
             track_cost=_flag(env, "OPENROUTER_TRACK_COST", True),
-            strict_tools=_flag(env, "OPENROUTER_STRICT_TOOLS", True),
             provider_order=_csv(env.get("OPENROUTER_PROVIDER_ORDER")),
             allow_fallbacks=_flag(env, "OPENROUTER_ALLOW_FALLBACKS", True),
         )

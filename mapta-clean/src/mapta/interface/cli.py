@@ -79,8 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-m", "--model",
         default=None,
-        help="OpenRouter model slug (see https://openrouter.ai/models). "
-             "Defaults to $MODEL, else openai/gpt-5.",
+        help="Model name for the configured provider ($LLM_PROVIDER): an OpenRouter slug "
+             "such as openai/gpt-5, or deepseek-flash / deepseek-v4-pro for DeepSeek. "
+             "Defaults to $LLM_MODEL, else the provider's default.",
     )
     parser.add_argument(
         "--reasoning",
@@ -209,7 +210,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not (settings.scan.system_prompt or DEFAULT_SYSTEM_PROMPT):  # pragma: no cover
         print("[warn] empty system prompt", file=sys.stderr)
 
-    print(f"Provider: OpenRouter | model: {settings.llm.model}")
+    print(f"Provider: {settings.llm.label} | model: {settings.llm.model}")
     print(f"Sandbox:  {settings.sandbox.provider}")
     print(f"Scanning {len(targets)} target(s)")
 

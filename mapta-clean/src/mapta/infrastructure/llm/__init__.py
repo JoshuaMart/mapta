@@ -1,5 +1,5 @@
 """LLM adapters."""
 
-from .openrouter import OpenRouterClient
+from .chat_completions import ChatCompletionsClient
 
-__all__ = ["OpenRouterClient"]
+__all__ = ["ChatCompletionsClient"]
